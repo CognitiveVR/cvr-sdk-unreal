@@ -186,6 +186,11 @@ public:
 	//this is the important function for exporting dynamics. all other other dynamic export functions lead to this
 		//sets position to origin, export as gltf, generate screenshot
 	FProcHandle ExportDynamicObjectArray(TArray<UDynamicObject*> exportObjects);
+	// A Dynamic Object with bTrackSkeleton: its rig's skinned meshes (C3DRig order) as one
+	// skinned glTF, merged first if there are several. False if nothing was exported.
+	bool ExportRiggedDynamic(UDynamicObject* Dynamic, const FString& FilePath);
+	// Warns if the exported skin's joints differ from the joints the runtime sends.
+	void CheckRiggedExport(UDynamicObject* Dynamic, const FString& FilePath);
 
 	TArray<FAssetData> TempAssetsToDelete;
 

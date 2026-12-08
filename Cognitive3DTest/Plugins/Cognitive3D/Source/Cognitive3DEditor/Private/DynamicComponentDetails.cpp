@@ -7,6 +7,7 @@
 #include "DynamicComponentDetails.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
+#include "Cognitive3D/Public/C3DRigUtil.h"
 
 TSharedRef<IDetailCustomization> IDynamicObjectComponentDetails::MakeInstance()
 {
@@ -31,6 +32,35 @@ void IDynamicObjectComponentDetails::CustomizeDetails( IDetailLayoutBuilder& Det
 			}
 		}
 	}
+
+	// Track Skeleton: how many joints the runtime will send (C3DRig, the same list the export checks).
+	DetailLayout.EditCategory( "DynamicObject" )
+	.AddCustomRow( NSLOCTEXT("Cognitive3DEditor", "RigJoints", "Rig Joints") )
+	.Visibility(TAttribute<EVisibility>::Create([this]()
+	{
+		return SelectedDynamicObject.IsValid() && SelectedDynamicObject->bTrackSkeleton ? EVisibility::Visible : EVisibility::Collapsed;
+	}))
+	.NameContent()
+	[
+		SNew(STextBlock)
+		.Font(IDetailLayoutBuilder::GetDetailFont())
+		.Text(NSLOCTEXT("Cognitive3DEditor", "RigJointsLabel", "Rig Joints"))
+	]
+	.ValueContent()
+	[
+		SNew(STextBlock)
+		.Font(IDetailLayoutBuilder::GetDetailFont())
+		.ToolTipText(NSLOCTEXT("Cognitive3DEditor", "RigJointsTooltip", "Bones of the visible skinned meshes at and below the component this Dynamic Object is attached to, each name once. 0: nothing to track."))
+		.Text(TAttribute<FText>::Create([this]()
+		{
+			TArray<FC3DRigJoint> Joints;
+			if (SelectedDynamicObject.IsValid())
+			{
+				C3DRig::BuildJointList(SelectedDynamicObject.Get(), Joints);
+			}
+			return FText::AsNumber(Joints.Num());
+		}))
+	];
 
 	DetailLayout.EditCategory( "DynamicObject" )
 	.AddCustomRow( NSLOCTEXT("Cognitive3DEditor", "RefreshDynamicObject", "Refresh Dynamic Object") )

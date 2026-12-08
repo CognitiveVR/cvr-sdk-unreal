@@ -12,6 +12,8 @@ class UDynamicObject;
 class FAnalyticsProviderCognitive3D;
 class FJsonObject;
 class FJsonValueObject;
+class FC3DPoseUploader;
+class FSceneData;
 
 class COGNITIVE3D_API FDynamicObjectManager
 {
@@ -68,4 +70,35 @@ public:
 private:
 	TWeakObjectPtr<UDynamicObject> LeftHandController;
 	TWeakObjectPtr<UDynamicObject> RightHandController;
+
+	// ---- Rigged characters (the pose stream) ----
+public:
+	~FDynamicObjectManager();
+
+	// A Dynamic Object with bTrackSkeleton, once initialized in a session: builds its joints and
+	// sends its manifest. Does nothing if the pose stream is off or the rig is already active.
+	void RegisterRig(UDynamicObject* Rig);
+	// Removed (destroyed, unloaded, deactivated): records its final sample, enabled=false, and
+	// closes its open block.
+	void UnregisterRig(UDynamicObject* Rig);
+	// Flushes the pose stream (reason "scene") if the tracking scene changed since it last
+	// looked. Rigs call it before every sample, so no sample is recorded under the wrong scene.
+	void CheckPoseScene();
+	FC3DPoseUploader* GetPoseUploader() const { return PoseUploader.Get(); }
+	bool IsAppBackgrounded() const { return bAppBackgrounded; }
+	int32 GetActiveRigCount() const { return ActiveRigs.Num(); }
+
+private:
+	void StartPoseStream();
+	void EndPoseStream();
+	void HandleApplicationWillEnterBackground();
+	void HandleApplicationHasEnteredForeground();
+
+	TUniquePtr<FC3DPoseUploader> PoseUploader;
+	TArray<TWeakObjectPtr<UDynamicObject>> ActiveRigs;
+	// The scene data the pose stream last saw, to notice a change cheaply.
+	TWeakPtr<FSceneData> PoseSceneData;
+	bool bAppBackgrounded = false;
+	FDelegateHandle BackgroundHandle;
+	FDelegateHandle ForegroundHandle;
 };

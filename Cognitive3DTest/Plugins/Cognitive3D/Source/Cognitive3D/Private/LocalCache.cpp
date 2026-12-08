@@ -102,6 +102,20 @@ bool FLocalCache::CanWrite(int32 byteCount)
 	return false;
 }
 
+int64 FLocalCache::GetSizeOnDisk() const
+{
+	int64 Total = 0;
+	if (!writeFilePath.IsEmpty())
+	{
+		Total += FMath::Max<int64>(IFileManager::Get().FileSize(*writeFilePath), 0);
+	}
+	if (!readFilePath.IsEmpty())
+	{
+		Total += FMath::Max<int64>(IFileManager::Get().FileSize(*readFilePath), 0);
+	}
+	return Total;
+}
+
 void FLocalCache::WriteData(FString destination, FString body)
 {
 	if (WriterArchive == nullptr) { return; }

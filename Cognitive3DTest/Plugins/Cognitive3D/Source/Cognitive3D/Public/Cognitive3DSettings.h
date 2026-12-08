@@ -66,6 +66,18 @@ class COGNITIVE3D_API UCognitive3DSettings : public UAnalyticsSettingsBase
 		int32 FixationAutoTimer = 10;
 
 
+	/** Record Dynamic Objects with "Track Skeleton" set as rigged characters on the pose stream */
+	UPROPERTY(EditAnywhere, Category = "Pose Stream")
+		bool bEnablePoseStream = true;
+
+	/** Seconds of samples in one pose block, per rig. Fixed for the whole session */
+	UPROPERTY(EditAnywhere, Category = "Pose Stream", meta = (ClampMin = "0.1", ClampMax = "10.0"))
+		float PoseBlockIntervalSeconds = 5.0f;
+
+	/** Development only: write every posted pose part and a send log to Saved/Cognitive3D/PoseSendLog, for c3d_stream_formatter's upload check */
+	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Pose Stream")
+		bool bWritePoseSendLog = false;
+
 		FString GetIniName() const;
 
 protected:

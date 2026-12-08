@@ -36,6 +36,10 @@ class FLocalCache
 		//checks for max file size
 		bool IsEnabled();
 		bool CanWrite(int32 byteCount);
+		// The size limit, in bytes, shared with the pose cache (c3dlocal/pose/).
+		int64 GetMaxSize() const { return MaxCacheSize; }
+		// The text cache files' size on disk.
+		int64 GetSizeOnDisk() const;
 		//
 		void SerializeToFile();
 	private:

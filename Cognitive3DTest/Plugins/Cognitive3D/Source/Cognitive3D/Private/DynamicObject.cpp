@@ -16,6 +16,9 @@
 #include "Engine/Blueprint.h"
 #include "Misc/Optional.h"
 #include "C3DUtil/Util.h"
+#include "Cognitive3D/Private/C3DPose/C3DPoseUploader.h"
+#include "Cognitive3D/Private/C3DUtil/CognitiveLog.h"
+#include "Misc/DateTime.h"
 UDynamicObject::UDynamicObject()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -216,6 +219,15 @@ void UDynamicObject::BeginPlay()
 	}
 
 	PreviousRotation = GetOwner()->GetActorRotation();
+
+	if (bTrackSkeleton)
+	{
+		// Sample after animation has posed the meshes (each also a tick prerequisite, added when
+		// the rig is built), and on while the game is paused: a visible rig is sampled at least
+		// every 25 s (spec rule 3.11).
+		SetTickGroup(TG_PostUpdateWork);
+		SetTickableWhenPaused(true);
+	}
 }
 
 void UDynamicObject::OnPreSessionEnd()
@@ -394,6 +406,10 @@ void UDynamicObject::Initialize()
 	{
 		cogProvider->OnCognitiveInterval.AddDynamic(this, &UDynamicObject::UpdateSyncWithPlayer);
 	}
+	if (bTrackSkeleton && IsActive())
+	{
+		dynamicObjectManager->RegisterRig(this);
+	}
 }
 
 TSharedPtr<FDynamicObjectId> UDynamicObject::GetObjectId()
@@ -404,6 +420,8 @@ TSharedPtr<FDynamicObjectId> UDynamicObject::GetObjectId()
 void UDynamicObject::UpdateSyncWithPlayer()
 {
 	if (dynamicObjectManager == nullptr) { return; }
+	// A rig's pose goes on the pose stream, not here.
+	if (bTrackSkeleton) { return; }
 	if (cogProvider->CurrentTrackingSceneId.IsEmpty()) { return; }
 
 	FRotator parentRotator;
@@ -469,6 +487,17 @@ void UDynamicObject::TickComponent( float DeltaTime, ELevelTick TickType, FActor
 
 	if (!HasInitialized) { return; }
 	if (dynamicObjectManager == nullptr) { return; }
+
+	// A rig's pose goes on the pose stream; its transform is not sent here.
+	if (bTrackSkeleton)
+	{
+		if (bRigRegistered && !dynamicObjectManager->IsAppBackgrounded())
+		{
+			SampleRig(TOptional<bool>(), false);
+		}
+		return;
+	}
+
 	if (cogProvider->CurrentTrackingSceneId.IsEmpty()) { return; }
 
 	if (SyncUpdateWithPlayer){return;}
@@ -805,6 +834,8 @@ void UDynamicObject::CleanupDynamicObject()
 
 	if (dynamicObjectManager == nullptr) { return; }
 
+	dynamicObjectManager->UnregisterRig(this);
+
 	FDynamicObjectSnapshot initSnapshot = MakeSnapshot(false);
 	SnapshotBoolProperty(initSnapshot, "enabled", false);
 	dynamicObjectManager->AddSnapshot(initSnapshot);
@@ -867,4 +898,171 @@ FDynamicObjectManifestEntry* FDynamicObjectManifestEntry::SetProperty(FString ke
 {
 	this->StringProperties.Add(key, value);
 	return this;
+}// ---- rigged characters ---------------------------------------------------------------------
+
+void UDynamicObject::Activate(bool bReset)
+{
+	Super::Activate(bReset);
+	if (bTrackSkeleton && HasInitialized && dynamicObjectManager != nullptr)
+	{
+		dynamicObjectManager->RegisterRig(this);
+	}
+}
+
+void UDynamicObject::Deactivate()
+{
+	if (bRigRegistered && dynamicObjectManager != nullptr)
+	{
+		dynamicObjectManager->UnregisterRig(this);
+	}
+	Super::Deactivate();
+}
+
+void UDynamicObject::SetRigTracked(bool bTracked)
+{
+	if (bRigUserTracked == bTracked)
+	{
+		return;
+	}
+	bRigUserTracked = bTracked;
+	if (bRigRegistered && (dynamicObjectManager == nullptr || !dynamicObjectManager->IsAppBackgrounded()))
+	{
+		RigPendingEnabled = bTracked;
+	}
+}
+
+void UDynamicObject::SetRigAnimTickOption(EVisibilityBasedAnimTickOption Option)
+{
+	RigAnimTickOption = Option;
+	ApplyRigAnimTickOption();
+}
+
+void UDynamicObject::ApplyRigAnimTickOption()
+{
+	for (const TWeakObjectPtr<USkinnedMeshComponent>& Mesh : RigMeshes)
+	{
+		if (!Mesh.IsValid())
+		{
+			continue;
+		}
+		USkinnedMeshComponent* Leader = C3DRig::GetLeader(Mesh.Get());
+		(Leader != nullptr ? Leader : Mesh.Get())->VisibilityBasedAnimTickOption = RigAnimTickOption;
+	}
+}
+
+bool UDynamicObject::BuildRig(c3d::pose::Manifest& OutManifest)
+{
+	TArray<USkinnedMeshComponent*> Meshes;
+	C3DRig::GetRigMeshes(this, Meshes);
+	C3DRig::BuildJointList(Meshes, RigJoints);
+	if (RigJoints.Num() == 0 || GetOwner() == nullptr)
+	{
+		FCognitiveLog::Warning("UDynamicObject::BuildRig " + (GetOwner() != nullptr ? GetOwner()->GetName() : GetName()) +
+			" has Track Skeleton set, but no visible skinned mesh at or below the component it is attached to. Its skeleton is not recorded.");
+		return false;
+	}
+
+	RigMeshes.Reset();
+	for (USkinnedMeshComponent* Mesh : Meshes)
+	{
+		RigMeshes.Add(Mesh);
+		AddTickPrerequisiteComponent(Mesh);
+		if (USkinnedMeshComponent* Leader = C3DRig::GetLeader(Mesh))
+		{
+			AddTickPrerequisiteComponent(Leader);
+		}
+	}
+	ApplyRigAnimTickOption();
+
+	ValidateObjectId();
+	RigManifestId = ObjectID->Id;
+
+	OutManifest = c3d::pose::Manifest();
+	OutManifest.manifest_id = TCHAR_TO_UTF8(*RigManifestId);
+	OutManifest.name = TCHAR_TO_UTF8(*GetOwner()->GetName());
+	if (!MeshName.IsEmpty())
+	{
+		OutManifest.mesh = TCHAR_TO_UTF8(*MeshName);
+		OutManifest.file_type = "gltf";
+	}
+	OutManifest.rigging_mapping_type = "jointID";
+	OutManifest.joints.resize(RigJoints.Num());
+	for (int32 j = 0; j < RigJoints.Num(); ++j)
+	{
+		OutManifest.joints[j].mesh_name = TCHAR_TO_UTF8(*RigJoints[j].Name.ToString());
+		// The root is in the world and carries no scale (the actor's scale is not sent, as in
+		// Unity); every other joint is local to its parent joint.
+		OutManifest.joints[j].groups = j == 0
+			? (c3d::pose::kPosition | c3d::pose::kRotation)
+			: (c3d::pose::kPosition | c3d::pose::kRotation | c3d::pose::kScale);
+	}
+
+	RigLastSampleFrame = MAX_uint64;
+	return true;
+}
+
+void UDynamicObject::SampleRig(const TOptional<bool>& Enabled, bool bForce)
+{
+	if (dynamicObjectManager == nullptr || RigJoints.Num() == 0)
+	{
+		return;
+	}
+	if (!bForce && RigLastSampleFrame == GFrameCounter)
+	{
+		return;
+	}
+	dynamicObjectManager->CheckPoseScene();
+	FC3DPoseUploader* Uploader = dynamicObjectManager->GetPoseUploader();
+	if (Uploader == nullptr || !cogProvider.IsValid() || cogProvider->CurrentTrackingSceneId.IsEmpty())
+	{
+		return;
+	}
+
+	// World transforms, each from its mesh's pose this frame (a follower's through its leader).
+	const int32 JointCount = RigJoints.Num();
+	RigWorld.SetNum(JointCount);
+	for (int32 j = 0; j < JointCount; ++j)
+	{
+		const USkinnedMeshComponent* Source = RigJoints[j].SourceComponent.Get();
+		if (Source == nullptr || !Source->IsRegistered())
+		{
+			return;
+		}
+		RigWorld[j] = Source->GetBoneTransform(RigJoints[j].BoneIndex);
+	}
+
+	c3d::pose::PoseSample Sample;
+	Uploader->AcquireSample(Sample);
+	Sample.joints.resize(JointCount);
+	for (int32 j = 0; j < JointCount; ++j)
+	{
+		const int32 Parent = RigJoints[j].ParentJoint;
+		const FTransform Local = (j == 0 || Parent == INDEX_NONE) ? RigWorld[j] : RigWorld[j].GetRelativeTransform(RigWorld[Parent]);
+		const FVector P = C3DRig::ToC3DPosition(Local.GetLocation());
+		const FQuat R = C3DRig::ToC3DRotation(Local.GetRotation());
+		const FVector S = C3DRig::ToC3DScale(Local.GetScale3D());
+		c3d::pose::JointPose& Pose = Sample.joints[j];
+		Pose.position.x = P.X; Pose.position.y = P.Y; Pose.position.z = P.Z;
+		Pose.rotation.x = R.X; Pose.rotation.y = R.Y; Pose.rotation.z = R.Z; Pose.rotation.w = R.W;
+		Pose.scale.x = S.X; Pose.scale.y = S.Y; Pose.scale.z = S.Z;
+	}
+
+	// Microseconds since the Unix epoch, never going backwards for this rig.
+	static const int64 UnixEpochTicks = FDateTime(1970, 1, 1).GetTicks();
+	const int64 NowUs = FMath::Max((FDateTime::UtcNow().GetTicks() - UnixEpochTicks) / ETimespan::TicksPerMicrosecond, RigLastSampleUs);
+	Sample.t_us = NowUs;
+
+	if (Enabled.IsSet())
+	{
+		Sample.enabled = Enabled.GetValue();
+	}
+	else if (RigPendingEnabled.IsSet())
+	{
+		Sample.enabled = RigPendingEnabled.GetValue();
+	}
+	RigPendingEnabled.Reset();
+
+	Uploader->AddSample(std::string(TCHAR_TO_UTF8(*RigManifestId)), MoveTemp(Sample), FC3DPoseWorker::NowUs());
+	RigLastSampleUs = NowUs;
+	RigLastSampleFrame = GFrameCounter;
 }

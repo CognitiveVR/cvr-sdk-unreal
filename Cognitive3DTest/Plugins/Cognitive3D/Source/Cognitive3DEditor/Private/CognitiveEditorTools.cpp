@@ -3,6 +3,10 @@
 */
 
 #include "CognitiveEditorTools.h"
+#include "Cognitive3D/Public/C3DRigUtil.h"
+#include "SkeletalMeshMerge.h"
+#include "Engine/SkeletalMesh.h"
+#include "Components/SkinnedMeshComponent.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Cognitive3D/Public/Cognitive3D.h"
 
@@ -280,6 +284,10 @@ void FCognitiveEditorTools::CheckIniConfigured()
 
 		GConfig->SetInt(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("SensorDataLimit"), 512, ConfigFilePath);
 		GConfig->SetInt(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("SensorAutoTimer"), 10, ConfigFilePath);
+
+		GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bEnablePoseStream"), true, ConfigFilePath);
+		GConfig->SetFloat(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("PoseBlockIntervalSeconds"), 5.0f, ConfigFilePath);
+		GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bWritePoseSendLog"), false, ConfigFilePath);
 
 		GConfig->SetString(TEXT("Analytics"), TEXT("ProviderModuleName"), TEXT("Cognitive3D"), ConfigFilePath);
 		GConfig->SetString(TEXT("AnalyticsDebug"), TEXT("ProviderModuleName"), TEXT("Cognitive3D"), ConfigFilePath);
@@ -944,6 +952,14 @@ FProcHandle FCognitiveEditorTools::ExportDynamicObjectArray(TArray<UDynamicObjec
 			// Perform export
 			ExportTask->Exporter->RunAssetExportTask(ExportTask);
 		}
+		else if (exportObjects[i]->bTrackSkeleton)
+		{
+			// A rig keeps its skeleton: never ConvertMeshesToStaticMesh, never the level export.
+			if (ExportRiggedDynamic(exportObjects[i], tempObject))
+			{
+				CheckRiggedExport(exportObjects[i], tempObject);
+			}
+		}
 		else
 		{
 			int DynamicObjectCount = 0;
@@ -1249,6 +1265,118 @@ FProcHandle FCognitiveEditorTools::ExportDynamicObjectArray(TArray<UDynamicObjec
 	return fph;
 }
 
+
+bool FCognitiveEditorTools::ExportRiggedDynamic(UDynamicObject* Dynamic, const FString& FilePath)
+{
+	TArray<USkinnedMeshComponent*> Meshes;
+	C3DRig::GetRigMeshes(Dynamic, Meshes);
+
+	TArray<USkeletalMesh*> Sources;
+	for (USkinnedMeshComponent* Mesh : Meshes)
+	{
+		if (USkeletalMesh* Asset = C3DRig::GetMeshAsset(Mesh))
+		{
+			Sources.Add(Asset);
+		}
+	}
+	if (Sources.Num() == 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::ExportRiggedDynamic %s has Track Skeleton set, but no visible skinned mesh at or below the component it is attached to"), *Dynamic->GetOwner()->GetName());
+		return false;
+	}
+
+	USkeletalMesh* ExportMesh = Sources[0];
+	if (Sources.Num() > 1)
+	{
+		// One skin, merged in the order the runtime numbers the joints.
+		const FString MergedName = FString::Printf(TEXT("C3DRig_%s"), *FPaths::MakeValidFileName(Dynamic->MeshName, TEXT('_')));
+		UPackage* Package = CreatePackage(*(FString(TEXT("/Game/TempMesh/")) + MergedName));
+		USkeletalMesh* Merged = NewObject<USkeletalMesh>(Package, FName(*MergedName), RF_Public | RF_Standalone);
+#if ENGINE_MAJOR_VERSION == 4 && ENGINE_MINOR_VERSION < 27
+		Merged->Skeleton = Sources[0]->Skeleton;
+#else
+		Merged->SetSkeleton(Sources[0]->GetSkeleton());
+#endif
+		TArray<FSkelMeshMergeSectionMapping> SectionMappings;
+		FSkeletalMeshMerge Merger(Merged, Sources, SectionMappings, 0);
+		if (!Merger.DoMerge())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::ExportRiggedDynamic could not merge the %d meshes of %s"), Sources.Num(), *Dynamic->GetOwner()->GetName());
+			return false;
+		}
+		TempAssetsToDelete.Add(Merged);
+		ExportMesh = Merged;
+	}
+
+	UGLTFExportOptions* ExportOptions = NewObject<UGLTFExportOptions>();
+	ExportOptions->ExportUniformScale = 1.0f;	// centimetres, as the pose stream sends them
+	ExportOptions->bExportPreviewMesh = true;
+	ExportOptions->bExportVertexSkinWeights = true;
+	ExportOptions->bExportAnimationSequences = false;
+	ExportOptions->bExportLevelSequences = false;
+	ExportOptions->TextureImageFormat = EGLTFTextureImageFormat::PNG;
+
+	UAssetExportTask* ExportTask = NewObject<UAssetExportTask>();
+	ExportTask->Filename = FilePath;
+	ExportTask->Object = ExportMesh;
+	ExportTask->bSelected = false;
+	ExportTask->bReplaceIdentical = true;
+	ExportTask->bPrompt = false;
+	ExportTask->bAutomated = true;
+	ExportTask->Options = ExportOptions;
+	return UExporter::RunAssetExportTask(ExportTask);
+}
+
+void FCognitiveEditorTools::CheckRiggedExport(UDynamicObject* Dynamic, const FString& FilePath)
+{
+	TArray<FC3DRigJoint> Joints;
+	C3DRig::BuildJointList(Dynamic, Joints);
+
+	FString FileContent;
+	TSharedPtr<FJsonObject> Gltf;
+	if (!FFileHelper::LoadFileToString(FileContent, *FilePath) ||
+		!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(FileContent), Gltf) || !Gltf.IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::CheckRiggedExport could not read %s"), *FilePath);
+		return;
+	}
+
+	const TArray<TSharedPtr<FJsonValue>>* Skins = nullptr;
+	const TArray<TSharedPtr<FJsonValue>>* Nodes = nullptr;
+	if (!Gltf->TryGetArrayField(TEXT("skins"), Skins) || Skins->Num() == 0 || !Gltf->TryGetArrayField(TEXT("nodes"), Nodes))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::CheckRiggedExport %s has no skin: its skeleton cannot be replayed"), *FilePath);
+		return;
+	}
+	const TArray<TSharedPtr<FJsonValue>>* SkinJoints = nullptr;
+	if (!(*Skins)[0]->AsObject()->TryGetArrayField(TEXT("joints"), SkinJoints))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::CheckRiggedExport %s: skins[0] has no joints"), *FilePath);
+		return;
+	}
+
+	if (SkinJoints->Num() != Joints.Num())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::CheckRiggedExport %s: the exported skin has %d joints, the runtime sends %d"),
+			*FilePath, SkinJoints->Num(), Joints.Num());
+		return;
+	}
+	for (int32 j = 0; j < Joints.Num(); ++j)
+	{
+		const int32 Node = static_cast<int32>((*SkinJoints)[j]->AsNumber());
+		FString NodeName;
+		if (Nodes->IsValidIndex(Node))
+		{
+			(*Nodes)[Node]->AsObject()->TryGetStringField(TEXT("name"), NodeName);
+		}
+		if (NodeName != Joints[j].Name.ToString())
+		{
+			UE_LOG(LogTemp, Warning, TEXT("FCognitiveEditorTools::CheckRiggedExport %s: joint %d is \"%s\" in the exported skin, \"%s\" at runtime"),
+				*FilePath, j, *NodeName, *Joints[j].Name.ToString());
+			return;
+		}
+	}
+}
 
 void FCognitiveEditorTools::DelayScreenshot(FString filePath, FLevelEditorViewportClient* perspectiveView, FVector startPos, FRotator startRot)
 {

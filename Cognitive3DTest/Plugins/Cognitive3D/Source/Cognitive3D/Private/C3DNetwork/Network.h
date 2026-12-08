@@ -7,8 +7,10 @@
 #include "Cognitive3D/Private/LocalCache.h"
 #include "Http.h"
 #include "TimerManager.h"
+#include "Cognitive3D/Private/C3DPose/C3DTicker.h"
 
 class FAnalyticsProviderCognitive3D;
+class FC3DPoseCache;
 class HttpInterface;
 class FCognitiveExitPollResponse;
 class FLocalCache;
@@ -34,8 +36,38 @@ struct FExitPollResponse;
 		bool IsServerUnreachable = false;
 		FTimerHandle TimerHandle;
 		FTimerHandle TimerHandleShortDelay;
+
+		// The pose stream (POST /v0/pose): one packed PosePayload per post.
+		struct FPosePost
+		{
+			TArray<uint8> Body;
+			FString SessionId;
+			uint32 Part = 0;
+			int32 Retries = 0;
+			// Set on a resend from the pose cache: the file to delete once it is done with.
+			FString CachePath;
+		};
+		TSharedPtr<FC3DPoseCache> PoseCache;
+		// Cached parts being posted, so the same file is never posted twice at once.
+		TSet<FString> PoseCachePosting;
+		bool bPoseCacheResending = false;
+		bool bPoseRefusalSaid = false;
+		// Cleared in the destructor, so a retry scheduled on the ticker never runs on a dead FNetwork.
+		TSharedPtr<bool, ESPMode::ThreadSafe> PoseAlive;
+		void SendPose(TSharedPtr<FPosePost> Post);
+		void OnPoseResponse(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful, TSharedPtr<FPosePost> Post);
+		void CachePose(const FPosePost& Post);
+
 	public:
 		FNetwork();
+		~FNetwork();
+
+		// Posts one pose part. A 400 is dropped; a 500 is retried with the same body; no reply,
+		// a timeout or any other failure puts the part in the pose cache, resent after the next
+		// successful upload.
+		void PostPose(TArray<uint8>&& Body, const FString& SessionId, uint32 Part);
+		// Posts the next cached pose part, if none is being posted already.
+		void ResendCachedPose();
 
 		void NetworkCall(FString suburl, FString contents, bool copyDataToCache);
 		void OnSessionDataResponse(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful);

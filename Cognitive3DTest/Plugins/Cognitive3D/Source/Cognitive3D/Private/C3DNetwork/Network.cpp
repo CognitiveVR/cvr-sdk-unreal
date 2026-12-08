@@ -11,6 +11,14 @@
 #include "TimerManager.h"
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonSerializer.h"
+#include "Cognitive3D/Private/C3DPose/C3DPoseCache.h"
+#include "Misc/Paths.h"
+
+namespace
+{
+	// A 500 is retried this many times, after 2, 4 and 8 seconds, before the part is cached.
+	constexpr int32 PoseMaxRetries = 3;
+}
 
 FNetwork::FNetwork()
 {
@@ -26,6 +34,155 @@ FNetwork::FNetwork()
 	cog = FAnalyticsCognitive3D::Get().GetCognitive3DProvider().Pin();
 	Http = &FHttpModule::Get();
 	hasErrorResponse = false;
+
+	PoseCache = MakeShareable(new FC3DPoseCache(FPaths::Combine(FPaths::ProjectConfigDir(), TEXT("c3dlocal/pose/"))));
+	PoseAlive = MakeShared<bool, ESPMode::ThreadSafe>(true);
+}
+
+FNetwork::~FNetwork()
+{
+	if (PoseAlive.IsValid())
+	{
+		*PoseAlive = false;
+	}
+}
+
+void FNetwork::PostPose(TArray<uint8>&& Body, const FString& SessionId, uint32 Part)
+{
+	TSharedPtr<FPosePost> Post = MakeShareable(new FPosePost());
+	Post->Body = MoveTemp(Body);
+	Post->SessionId = SessionId;
+	Post->Part = Part;
+
+	if (IsServerUnreachable || Http == nullptr)
+	{
+		CachePose(*Post);
+		return;
+	}
+	SendPose(Post);
+}
+
+void FNetwork::SendPose(TSharedPtr<FPosePost> Post)
+{
+	if (!cog.IsValid() || Http == nullptr)
+	{
+		return;
+	}
+	auto HttpRequest = Http->CreateRequest();
+	HttpRequest->SetURL("https://" + Gateway + "/v0/pose");
+	HttpRequest->SetVerb("POST");
+	HttpRequest->SetHeader("Content-Type", TEXT("application/octet-stream"));
+	HttpRequest->SetHeader("Authorization", "APIKEY:DATA " + cog->ApplicationKey);
+	HttpRequest->SetContent(Post->Body);
+	HttpRequest->OnProcessRequestComplete().BindLambda([this, Post, Alive = PoseAlive](FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful)
+	{
+		if (Alive.IsValid() && *Alive)
+		{
+			OnPoseResponse(Request, Response, bWasSuccessful, Post);
+		}
+	});
+	HttpRequest->ProcessRequest();
+
+	if (FCognitiveLog::DevLogEnabled())
+		FCognitiveLog::DevLog(FString::Printf(TEXT("pose part %u, %d bytes%s"), Post->Part, Post->Body.Num(), Post->CachePath.IsEmpty() ? TEXT("") : TEXT(" (from cache)")));
+}
+
+void FNetwork::OnPoseResponse(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bWasSuccessful, TSharedPtr<FPosePost> Post)
+{
+	const int32 Code = Response.IsValid() ? Response->GetResponseCode() : 0;
+	const bool bFromCache = !Post->CachePath.IsEmpty();
+	if (bFromCache)
+	{
+		PoseCachePosting.Remove(Post->CachePath);
+	}
+
+	if (Code >= 200 && Code < 300)
+	{
+		if (bFromCache)
+		{
+			PoseCache->Delete(Post->CachePath);
+			bPoseCacheResending = false;
+		}
+		ResendCachedPose();
+		return;
+	}
+
+	if (Code >= 400 && Code < 500)
+	{
+		// The part breaks a gateway rule: the SDK is wrong, and a resend would be refused too.
+		// Dropped, cached or not, so one bad part never holds up the rest.
+		if (!bPoseRefusalSaid)
+		{
+			bPoseRefusalSaid = true;
+			FCognitiveLog::Warning(FString::Printf(TEXT("Cognitive3D pose: part %u was refused (%d): %s. It is dropped; later refusals are not logged."),
+				Post->Part, Code, Response.IsValid() ? *Response->GetContentAsString() : TEXT("")));
+		}
+		if (bFromCache)
+		{
+			PoseCache->Delete(Post->CachePath);
+			bPoseCacheResending = false;
+			ResendCachedPose();
+		}
+		return;
+	}
+
+	if (Code == 500 && Post->Retries < PoseMaxRetries)
+	{
+		// A storage write failed: the same body again (blocks are keyed, a resend is safe).
+		const float Delay = static_cast<float>(2 << Post->Retries);
+		++Post->Retries;
+		if (bFromCache)
+		{
+			PoseCachePosting.Add(Post->CachePath);
+		}
+		C3DAddTicker(FTickerDelegate::CreateLambda([this, Post, Alive = PoseAlive](float)
+		{
+			if (Alive.IsValid() && *Alive)
+			{
+				SendPose(Post);
+			}
+			return false;
+		}), Delay);
+		return;
+	}
+
+	// No reply, a timeout, a redirect or a server error: keep the part for later.
+	if (bFromCache)
+	{
+		bPoseCacheResending = false;
+	}
+	else
+	{
+		CachePose(*Post);
+	}
+}
+
+void FNetwork::CachePose(const FPosePost& Post)
+{
+	if (!cog.IsValid() || !cog->localCache.IsValid() || !cog->localCache->IsEnabled())
+	{
+		return;
+	}
+	if (!PoseCache->Write(Post.SessionId, Post.Part, Post.Body, cog->localCache->GetSizeOnDisk(), cog->localCache->GetMaxSize()))
+	{
+		FCognitiveLog::Warning(FString::Printf(TEXT("Cognitive3D pose: part %u could not be cached (local cache full?) and is lost"), Post.Part));
+	}
+}
+
+void FNetwork::ResendCachedPose()
+{
+	if (bPoseCacheResending || IsServerUnreachable || !cog.IsValid() || !cog->localCache.IsValid() || !cog->localCache->IsEnabled())
+	{
+		return;
+	}
+	TSharedPtr<FPosePost> Post = MakeShareable(new FPosePost());
+	if (!PoseCache->Peek(PoseCachePosting, Post->CachePath, Post->Body))
+	{
+		return;
+	}
+	bPoseCacheResending = true;
+	PoseCachePosting.Add(Post->CachePath);
+	SendPose(Post);
 }
 
 void FNetwork::NetworkCall(FString suburl, FString contents, bool copyDataToCache)
@@ -136,6 +293,7 @@ void FNetwork::OnSessionDataResponse(FHttpRequestPtr Request, FHttpResponsePtr R
 		if (responseCode == 200) 
 		{
 			VariableDelayMultiplier = 0;
+			ResendCachedPose();
 			if (!cog->localCache.IsValid()) { GLog->Log("Network::OnCallReceivedAsync response while local cache is invalid"); return; }
 			if (localCacheRequest == NULL)
 			{

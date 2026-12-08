@@ -40,9 +40,15 @@ namespace UnrealBuildTool.Rules
                 new string[]
                 {
 					"Slate",
-					"SlateCore"
+					"SlateCore",
+					"C3DPoseCore"
                 }
                 );
+
+#if !UE_5_0_OR_LATER
+			// The pose stream's core (C3DPoseCore) has std::optional in its headers. UE 5 builds C++17 or later already.
+			CppStandard = CppStandardVersion.Cpp17;
+#endif
 
 			PublicDependencyModuleNames.AddRange(
 				new string[]

@@ -17,10 +17,34 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "UObject/UObjectIterator.h"
+#include "Misc/CoreDelegates.h"
+#include "Cognitive3D/Private/C3DPose/C3DPoseUploader.h"
+
+namespace
+{
+	// How long session end and backgrounding wait for the pose flush's last part.
+	constexpr double PoseFlushWaitSeconds = 3.0;
+
+	FC3DPoseScene PoseSceneOf(const TSharedPtr<FSceneData>& Data)
+	{
+		FC3DPoseScene Scene;
+		if (Data.IsValid())
+		{
+			Scene.Id = Data->Id;
+			Scene.Version = Data->VersionNumber;
+		}
+		return Scene;
+	}
+}
 
 FDynamicObjectManager::FDynamicObjectManager()
 {
 	cogProvider = FAnalyticsCognitive3D::Get().GetCognitive3DProvider().Pin();
+}
+
+FDynamicObjectManager::~FDynamicObjectManager()
+{
+	EndPoseStream();
 }
 
 void FDynamicObjectManager::OnSessionBegin()
@@ -59,6 +83,8 @@ void FDynamicObjectManager::OnSessionBegin()
 			AutoTimer = parsedValue;
 		}
 	}
+
+	StartPoseStream();
 
 	auto world = ACognitive3DActor::GetCognitiveSessionWorld();
 	if (world == nullptr)
@@ -412,6 +438,10 @@ void FDynamicObjectManager::OnPreSessionEnd()
 	//Q: should this delete the session manifest of dynamic objects? or just the outstanding snapshots?
 	//A: clean up everything. this uobject will be destroyed as part of the Cognitive3Dprovider sessionEnd process
 
+	// Runs before the components' own OnPreSessionEnd, so the pose stream's end flush does not
+	// depend on the order they are called in.
+	EndPoseStream();
+
 	//record snapshots for all dynamic object components
 	auto world = ACognitive3DActor::GetCognitiveSessionWorld();
 	if (world == nullptr) { return; }
@@ -439,5 +469,181 @@ void FDynamicObjectManager::AddSnapshot(FDynamicObjectSnapshot snapshot)
 	if (snapshots.Num() + newManifest.Num() > MaxSnapshots)
 	{
 		SendData(false);
+	}
+}
+
+// ---- Rigged characters (the pose stream) --------------------------------------------------------
+
+void FDynamicObjectManager::StartPoseStream()
+{
+	EndPoseStream();
+	if (!cogProvider.IsValid())
+	{
+		return;
+	}
+
+	FString C3DSettingsPath = cogProvider->GetSettingsFilePathRuntime();
+	FString ValueReceived = FAnalytics::Get().GetConfigValueFromIni(C3DSettingsPath, "/Script/Cognitive3D.Cognitive3DSettings", "bEnablePoseStream", false);
+	if (ValueReceived.Len() > 0 && !FCString::ToBool(*ValueReceived))
+	{
+		return;
+	}
+
+	float IntervalSeconds = 5.0f;
+	ValueReceived = FAnalytics::Get().GetConfigValueFromIni(C3DSettingsPath, "/Script/Cognitive3D.Cognitive3DSettings", "PoseBlockIntervalSeconds", false);
+	if (ValueReceived.Len() > 0)
+	{
+		IntervalSeconds = FCString::Atof(*ValueReceived);
+	}
+	// The spec allows 0.1 to 10 s; the interval is fixed for the session.
+	const int64 IntervalMs = FMath::Clamp<int64>(FMath::RoundToInt(IntervalSeconds * 1000.0f), 100, 10000);
+
+	bool bWriteSendLog = false;
+	ValueReceived = FAnalytics::Get().GetConfigValueFromIni(C3DSettingsPath, "/Script/Cognitive3D.Cognitive3DSettings", "bWritePoseSendLog", false);
+	if (ValueReceived.Len() > 0)
+	{
+		bWriteSendLog = FCString::ToBool(*ValueReceived);
+	}
+
+	TSharedPtr<FSceneData> SceneData = cogProvider->GetCurrentSceneData();
+	PoseSceneData = SceneData;
+	bAppBackgrounded = false;
+	PoseUploader = MakeUnique<FC3DPoseUploader>(cogProvider, PoseSceneOf(SceneData), IntervalMs * 1000, bWriteSendLog,
+		[this]() { CheckPoseScene(); });
+	cogProvider->SetSessionProperty("c3d.stream.pose.blockIntervalMs", static_cast<int32>(IntervalMs));
+
+	BackgroundHandle = FCoreDelegates::ApplicationWillEnterBackgroundDelegate.AddRaw(this, &FDynamicObjectManager::HandleApplicationWillEnterBackground);
+	ForegroundHandle = FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddRaw(this, &FDynamicObjectManager::HandleApplicationHasEnteredForeground);
+}
+
+void FDynamicObjectManager::EndPoseStream()
+{
+	if (BackgroundHandle.IsValid())
+	{
+		FCoreDelegates::ApplicationWillEnterBackgroundDelegate.Remove(BackgroundHandle);
+		BackgroundHandle.Reset();
+	}
+	if (ForegroundHandle.IsValid())
+	{
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundHandle);
+		ForegroundHandle.Reset();
+	}
+
+	for (const TWeakObjectPtr<UDynamicObject>& Rig : ActiveRigs)
+	{
+		if (Rig.IsValid())
+		{
+			Rig->bRigRegistered = false;
+		}
+	}
+	ActiveRigs.Empty();
+
+	if (!PoseUploader.IsValid())
+	{
+		return;
+	}
+	// Session end and quit: send the queue as it is, close every rig's block, wait for the
+	// encode thread, send what it closed.
+	PoseUploader->End(PoseFlushWaitSeconds);
+	if (cogProvider.IsValid() && cogProvider->HasStartedSession())
+	{
+		// Before the session's properties go out (FlushAndCacheEvents, after this).
+		cogProvider->SetSessionProperty("c3d.stream.pose.repairedRotations", static_cast<int32>(FMath::Min<uint64>(PoseUploader->RepairedRotations(), MAX_int32)));
+	}
+	PoseUploader.Reset();
+}
+
+void FDynamicObjectManager::CheckPoseScene()
+{
+	if (!PoseUploader.IsValid() || !cogProvider.IsValid())
+	{
+		return;
+	}
+	TSharedPtr<FSceneData> SceneData = cogProvider->GetCurrentSceneData();
+	if (SceneData == PoseSceneData.Pin())
+	{
+		return;
+	}
+	PoseSceneData = SceneData;
+	const FC3DPoseScene Scene = PoseSceneOf(SceneData);
+	if (Scene == PoseUploader->GetScene())
+	{
+		return;
+	}
+	// The old scene's blocks go out under the old scene, then every rig's manifest is sent again
+	// under the new one.
+	PoseUploader->Flush(c3d::pose::FlushTrigger::kScene, &Scene, 0.0);
+}
+
+void FDynamicObjectManager::RegisterRig(UDynamicObject* Rig)
+{
+	if (Rig == nullptr || !PoseUploader.IsValid() || Rig->bRigRegistered)
+	{
+		return;
+	}
+	CheckPoseScene();
+
+	c3d::pose::Manifest Manifest;
+	if (!Rig->BuildRig(Manifest))
+	{
+		return;
+	}
+	PoseUploader->QueueManifest(MoveTemp(Manifest));
+	Rig->bRigRegistered = true;
+	// Restated on the first sample: true, or false if tracking was turned off or the app is in
+	// the background.
+	Rig->RigPendingEnabled = Rig->bRigUserTracked && !bAppBackgrounded;
+	ActiveRigs.AddUnique(Rig);
+}
+
+void FDynamicObjectManager::UnregisterRig(UDynamicObject* Rig)
+{
+	if (Rig == nullptr || !Rig->bRigRegistered)
+	{
+		return;
+	}
+	Rig->bRigRegistered = false;
+	ActiveRigs.Remove(Rig);
+	if (!PoseUploader.IsValid())
+	{
+		return;
+	}
+	// Spec rule 3.11: before sampling stops, the object's enabled=false sample.
+	Rig->SampleRig(TOptional<bool>(false), true);
+	PoseUploader->Remove(std::string(TCHAR_TO_UTF8(*Rig->RigManifestId)));
+}
+
+void FDynamicObjectManager::HandleApplicationWillEnterBackground()
+{
+	if (!PoseUploader.IsValid() || bAppBackgrounded)
+	{
+		return;
+	}
+	CheckPoseScene();
+	for (const TWeakObjectPtr<UDynamicObject>& Rig : ActiveRigs)
+	{
+		if (Rig.IsValid())
+		{
+			Rig->SampleRig(TOptional<bool>(false), true);
+		}
+	}
+	bAppBackgrounded = true;
+	// A backgrounded app can be killed without warning: send everything now.
+	PoseUploader->Flush(c3d::pose::FlushTrigger::kPause, nullptr, PoseFlushWaitSeconds);
+}
+
+void FDynamicObjectManager::HandleApplicationHasEnteredForeground()
+{
+	if (!bAppBackgrounded)
+	{
+		return;
+	}
+	bAppBackgrounded = false;
+	for (const TWeakObjectPtr<UDynamicObject>& Rig : ActiveRigs)
+	{
+		if (Rig.IsValid())
+		{
+			Rig->RigPendingEnabled = Rig->bRigUserTracked;
+		}
 	}
 }

@@ -6,6 +6,9 @@
 
 #include "Cognitive3D/Public/C3DCommonTypes.h"
 #include "Components/SceneComponent.h"
+#include "Components/SkinnedMeshComponent.h"
+#include "Cognitive3D/Public/C3DRigUtil.h"
+#include "Misc/Optional.h"
 
 #include "Engine/EngineTypes.h"
 #include "DynamicObject.generated.h"
@@ -17,6 +20,7 @@ class FDynamicObjectId;
 class UDynamicIdPoolAsset;
 class FAnalyticsProviderCognitive3D;
 class FAnalyticsCognitive3D;
+namespace c3d { namespace pose { struct Manifest; } }
 
 UENUM(BlueprintType)
 enum class EIdSourceType : uint8
@@ -30,6 +34,7 @@ UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class COGNITIVE3D_API UDynamicObject : public USceneComponent
 {
 	friend class FAnalyticsProviderCognitive3D;
+	friend class FDynamicObjectManager;
 
 	GENERATED_BODY()
 
@@ -112,6 +117,30 @@ public:
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = "Cognitive3D Analytics")
 		float ScaleThreshold = 0.1;
 
+	//skeleton
+
+	// Record this object's skeleton on the pose stream: every bone of the skinned meshes at and
+	// below the component it is attached to, every frame. Its transform is not sent on the
+	// dynamic object stream while this is set. Export it again after changing this.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cognitive3D Analytics|Skeleton")
+		bool bTrackSkeleton = false;
+
+	// Applied to the tracked meshes (the leader of each) when the rig is built. A cheaper option
+	// saves CPU, but while the character is off-screen its pose freezes and the recording shows
+	// it frozen.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, BlueprintSetter = SetRigAnimTickOption, Category = "Cognitive3D Analytics|Skeleton", meta = (EditCondition = "bTrackSkeleton", EditConditionHides))
+		EVisibilityBasedAnimTickOption RigAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+
+	// Shows or hides the rig in the recording from the next sample on. Sampling goes on.
+	UFUNCTION(BlueprintCallable, Category = "Cognitive3D Analytics|Skeleton")
+		void SetRigTracked(bool bTracked);
+
+	UFUNCTION(BlueprintPure, Category = "Cognitive3D Analytics|Skeleton")
+		bool IsRigTracked() const { return bRigUserTracked; }
+
+	UFUNCTION(BlueprintCallable, Category = "Cognitive3D Analytics|Skeleton")
+		void SetRigAnimTickOption(EVisibilityBasedAnimTickOption Option);
+
 	UDynamicObject();
 	void TryGenerateMeshName();
 	void TryGenerateCustomId();
@@ -184,6 +213,27 @@ public:
 	UFUNCTION()
 	void HandleOwnerDestroyed(AActor* DestroyedActor);
 
+	virtual void Activate(bool bReset = false) override;
+	virtual void Deactivate() override;
+
 	private:
 		void SetUniqueDynamicIds();
+
+		// ---- rigged characters (the pose stream; FDynamicObjectManager drives these) ----
+		// Builds the joint list (C3DRig) and fills its manifest. False if there is nothing to track.
+		bool BuildRig(c3d::pose::Manifest& OutManifest);
+		// One sample of every joint. Skipped if this frame has one already, unless forced (a
+		// final enabled=false sample).
+		void SampleRig(const TOptional<bool>& Enabled, bool bForce);
+		void ApplyRigAnimTickOption();
+
+		TArray<FC3DRigJoint> RigJoints;
+		TArray<TWeakObjectPtr<USkinnedMeshComponent>> RigMeshes;
+		TArray<FTransform> RigWorld;
+		FString RigManifestId;
+		bool bRigRegistered = false;
+		bool bRigUserTracked = true;
+		TOptional<bool> RigPendingEnabled;
+		int64 RigLastSampleUs = 0;
+		uint64 RigLastSampleFrame = MAX_uint64;
 };

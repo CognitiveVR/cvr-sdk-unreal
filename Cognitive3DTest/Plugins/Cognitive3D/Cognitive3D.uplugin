@@ -16,6 +16,11 @@
 			"Type" : "Editor"
 		},
 		{
+			"Name": "C3DPoseCore",
+			"Type" : "Runtime",
+			"LoadingPhase" : "Default"
+		},
+		{
 			"Name": "Cognitive3D",
 			"Type" : "Runtime",
 			"LoadingPhase" : "Default"

@@ -1,0 +1,144 @@
+"""Regenerate ThirdParty/zstd from a zstd source release. See ../README.md.
+
+    python -I gen_zstd.py <zstd source dir> [dumpbin /symbols output of the new zstd.obj]
+
+Writes ../zstd.c (one file, compression only), ../zstd.h and ../zstd_errors.h (the public
+headers, each including c3d_zstd_prefix.h first), ../LICENSE and ../c3d_zstd_prefix.h, which
+renames every external symbol to c3d_<name>. With a dumpbin listing, symbols.txt is rewritten
+from it first; without one, the existing symbols.txt is used.
+
+Reads the zstd sources as text only: nothing from the release is run.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.dirname(HERE)
+INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')
+PRAGMA_ONCE = re.compile(r"^\s*#\s*pragma\s+once")
+PREFIX_INCLUDE = '#include "c3d_zstd_prefix.h"  /* C3D: renames every external symbol */\n'
+
+
+def amalgamate(lib_root, entry, excluded):
+    seen = {os.path.normcase(entry)}
+    out = []
+
+    def resolve(name, cur_dir):
+        for base in (cur_dir, lib_root):
+            p = os.path.normcase(os.path.abspath(os.path.join(base, name)))
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def emit(path):
+        cur_dir = os.path.dirname(path)
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if PRAGMA_ONCE.match(line):
+                    continue
+                m = INCLUDE.match(line)
+                if not m:
+                    out.append(line)
+                    continue
+                p = resolve(m.group(1), cur_dir)
+                if p is None:
+                    out.append(line)
+                elif p in excluded:
+                    out.append("/* excluded: %s */\n" % m.group(1))
+                elif p in seen:
+                    out.append("/* already included: %s */\n" % m.group(1))
+                else:
+                    seen.add(p)
+                    out.append("/**** start inlining %s ****/\n" % m.group(1))
+                    emit(p)
+                    out.append("/**** ended inlining %s ****/\n" % m.group(1))
+
+    emit(entry)
+    return "".join(out)
+
+
+MACRO = re.compile(r"^\s*#\s*(define|undef)\s+([A-Za-z_][A-Za-z_0-9]*)")
+
+
+def keep_renames(text, symbols):
+    """zstd defines a few of its function names as macros for inlining (FSE_isError ->
+    ERR_isError) and #undefs one before defining the function. Undefine the rename before
+    such a macro, so it is not a redefinition, and restore it after such an #undef, so the
+    function is still renamed."""
+    names = set(symbols)
+    out = []
+    for line in text.splitlines(keepends=True):
+        m = MACRO.match(line)
+        if m and m[2] in names and m[1] == "define":
+            out.append("#undef %s  /* C3D: zstd redefines it below */\n" % m[2])
+            out.append(line)
+        elif m and m[2] in names and m[1] == "undef":
+            out.append(line)
+            out.append("#define %s c3d_%s  /* C3D: keep the rename */\n" % (m[2], m[2]))
+        else:
+            out.append(line)
+    return "".join(out)
+
+
+def with_prefix(text):
+    # After the leading licence comment, before the include guard.
+    end = text.index("*/") + 2
+    return text[:end] + "\n" + PREFIX_INCLUDE + text[end:]
+
+
+def symbols_from_dumpbin(path):
+    names = set()
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if "External" not in line or "UNDEF" in line or "| " not in line:
+                continue
+            name = line.split("| ", 1)[1].split()[0]
+            if name.startswith("__") or name.startswith("??_C@"):
+                continue  # compiler and string-literal symbols
+            names.add(name)
+    return sorted(names)
+
+
+def write(name, text):
+    with open(os.path.join(OUT, name), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        sys.exit(__doc__)
+    src = os.path.abspath(sys.argv[1])
+    lib = os.path.join(src, "lib")
+    symbols_path = os.path.join(HERE, "symbols.txt")
+    if len(sys.argv) == 3:
+        with open(symbols_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(symbols_from_dumpbin(sys.argv[2])) + "\n")
+    with open(symbols_path, encoding="utf-8") as f:
+        symbols = [s.strip() for s in f if s.strip()]
+
+    entry = os.path.join(HERE, "zstd-c3d-in.c.in")
+    excluded = {os.path.normcase(os.path.join(lib, "legacy", "zstd_legacy.h"))}
+    write("zstd.c", keep_renames(amalgamate(lib, entry, excluded), symbols))
+    for header in ("zstd.h", "zstd_errors.h"):
+        with open(os.path.join(lib, header), encoding="utf-8") as f:
+            write(header, with_prefix(f.read()))
+    with open(os.path.join(src, "LICENSE"), encoding="utf-8") as f:
+        write("LICENSE", f.read())
+
+    lines = [
+        "/* Generated by generate/gen_zstd.py from generate/symbols.txt. Do not edit.\n",
+        " * Renames every external symbol of this zstd copy, so it cannot clash with another\n",
+        " * zstd linked into the same binary. Included first by zstd.c, zstd.h and zstd_errors.h. */\n",
+        "#ifndef C3D_ZSTD_PREFIX_H\n",
+        "#define C3D_ZSTD_PREFIX_H\n",
+    ]
+    lines += ["#define %s c3d_%s\n" % (s, s) for s in symbols]
+    lines.append("#endif\n")
+    write("c3d_zstd_prefix.h", "".join(lines))
+    print("zstd.c, zstd.h, zstd_errors.h, LICENSE and c3d_zstd_prefix.h (%d symbols) written"
+          % len(symbols))
+
+
+if __name__ == "__main__":
+    main()
