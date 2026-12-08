@@ -32,6 +32,8 @@ void UCognitive3DSettings::ReadConfigSettings()
 	GConfig->GetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bEnablePoseStream"), bEnablePoseStream, CustomConfigFilePath);
 	GConfig->GetFloat(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("PoseBlockIntervalSeconds"), PoseBlockIntervalSeconds, CustomConfigFilePath);
 	GConfig->GetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bWritePoseSendLog"), bWritePoseSendLog, CustomConfigFilePath);
+	GConfig->GetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("AutomaticallySetTrackingScene"), AutomaticallySetTrackingScene, CustomConfigFilePath);
+	GConfig->GetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("MetricSceneUnits"), MetricSceneUnits, CustomConfigFilePath);
 }
 
 void UCognitive3DSettings::WriteConfigSettings()
@@ -52,6 +54,8 @@ void UCognitive3DSettings::WriteConfigSettings()
 	GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bEnablePoseStream"), bEnablePoseStream, CustomConfigFilePath);
 	GConfig->SetFloat(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("PoseBlockIntervalSeconds"), PoseBlockIntervalSeconds, CustomConfigFilePath);
 	GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("bWritePoseSendLog"), bWritePoseSendLog, CustomConfigFilePath);
+	GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("AutomaticallySetTrackingScene"), AutomaticallySetTrackingScene, CustomConfigFilePath);
+	GConfig->SetBool(TEXT("/Script/Cognitive3D.Cognitive3DSettings"), TEXT("MetricSceneUnits"), MetricSceneUnits, CustomConfigFilePath);
 	// ... repeat for each setting
 
 	GConfig->Flush(false, CustomConfigFilePath);

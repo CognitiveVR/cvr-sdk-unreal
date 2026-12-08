@@ -20,7 +20,9 @@ class FLocalCache
 
 		FLocalCache(FString path);
 
-		void WriteData(FString destination, FString body);
+		bool WriteData(FString destination, FString body);
+
+		bool Reopen();
 
 		int32 NumberOfBatches();
 		bool HasContent();
@@ -29,13 +31,14 @@ class FLocalCache
 		bool PeekContent(FString& url, FString& content);
 		//remove content
 		void PopContent();
+		bool RemoveEntry(const FString& url, FString body);
 
 		//close filestreams
 		void Close();
 		
 		//checks for max file size
 		bool IsEnabled();
-		bool CanWrite(int32 byteCount);
+		bool CanWrite(int64 byteCount);
 		// The size limit, in bytes, shared with the pose cache (c3dlocal/pose/).
 		int64 GetMaxSize() const { return MaxCacheSize; }
 		// The text cache files' size on disk.
@@ -53,5 +56,5 @@ class FLocalCache
 		//simple tracker for how many entires (url + content) are in the write file without doing IO stuff
 		int32 numberWriteBatches = 0;
 		bool localCacheEnabled = true;
-		int32 MaxCacheSize = 0;
+		int64 MaxCacheSize = 0;
 };
