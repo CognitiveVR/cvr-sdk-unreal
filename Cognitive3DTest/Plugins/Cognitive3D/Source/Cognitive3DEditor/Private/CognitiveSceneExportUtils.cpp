@@ -523,15 +523,19 @@ public:
 		{
 			return Fail(TEXT("Invalid glTF attributes object."));
 		}
-		TArray<FString> Keys;
-		Parent->Values.GetKeys(Keys);
-		for (const FString& Key : Keys)
-		{
-			if (!Remap(Parent, Key, Mapping, true))
-			{
-				return false;
-			}
-		}
+        TArray<FString> Keys;
+        Keys.Reserve(Parent->Values.Num());
+        for (const auto& Pair : Parent->Values)
+        {
+            Keys.Add(FString(*Pair.Key));
+        }
+        for (const FString& Key : Keys)
+        {
+            if (!Remap(Parent, Key, Mapping, true))
+            {
+                return false;
+            }
+        }
 		return true;
 	}
 	void Compact(FValues& Values, const TArray<bool>& Remove, TArray<int32>& Mapping)
@@ -561,7 +565,7 @@ public:
 				continue;
 			}
 			FObject Child = Pair.Value->AsObject();
-			if (Pair.Key.EndsWith(TEXT("Texture")))
+			if (FString(Pair.Key).EndsWith(TEXT("Texture")))
 			{
 				int32 IndexValue = 0;
 				if (!Index(Child, TEXT("index"), TextureCount, IndexValue))
@@ -588,7 +592,7 @@ public:
 			{
 				if (InExtension && (Pair.Key == TEXT("bufferView") || Pair.Key == TEXT("accessor") || Pair.Key == TEXT("accessors") || Pair.Key == TEXT("attributes") || Pair.Key == TEXT("mesh")))
 				{
-					return Fail(TEXT("An extension owns geometry references unsupported by scene normalization: ") + Pair.Key);
+					return Fail(TEXT("An extension owns geometry references unsupported by scene normalization: ") + FString(Pair.Key));
 				}
 				if (!CheckExtensionReferences(Pair.Value, InExtension || Pair.Key == TEXT("extensions")))
 				{
@@ -807,7 +811,7 @@ public:
 				for (const auto& Attribute : (*Attributes)->Values)
 				{
 					int32 Accessor = 0;
-					if (!Index(*Attributes, Attribute.Key, Accessors.Num(), Accessor) || Spans[Accessor].Count != Count)
+					if (!Index(*Attributes, FString(Attribute.Key), Accessors.Num(), Accessor) || Spans[Accessor].Count != Count)
 					{
 						return Fail(TEXT("glTF primitive attributes have inconsistent vertex counts."));
 					}

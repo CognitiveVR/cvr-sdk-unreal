@@ -1267,96 +1267,48 @@ bool FAnalyticsProviderCognitive3D::TryGetPlayerHMDLocalRotation(FRotator& rotat
 
 void FAnalyticsProviderCognitive3D::SetSessionProperty(FString name, int32 value)
 {
-	if (NewSessionProperties.HasField(name))
-		NewSessionProperties.Values[name] = MakeShareable(new FJsonValueNumber(value));
-	else
-		NewSessionProperties.SetNumberField(name, (int32)value);
-	if (AllSessionProperties.HasField(name))
-		AllSessionProperties.Values[name] = MakeShareable(new FJsonValueNumber(value));
-	else
-		AllSessionProperties.SetNumberField(name, (int32)value);
+	NewSessionProperties.SetNumberField(name, (int32)value);
+	AllSessionProperties.SetNumberField(name, (int32)value);
 }
 void FAnalyticsProviderCognitive3D::SetSessionProperty(FString name, float value)
 {
-	if (NewSessionProperties.HasField(name))
-		NewSessionProperties.Values[name] = MakeShareable(new FJsonValueNumber(value));
-	else
-		NewSessionProperties.SetNumberField(name, (float)value);
-	if (AllSessionProperties.HasField(name))
-		AllSessionProperties.Values[name] = MakeShareable(new FJsonValueNumber(value));
-	else
-		AllSessionProperties.SetNumberField(name, (float)value);
+	NewSessionProperties.SetNumberField(name, (float)value);
+	AllSessionProperties.SetNumberField(name, (float)value);
 }
 void FAnalyticsProviderCognitive3D::SetSessionProperty(FString name, FString value)
 {
-	if (NewSessionProperties.HasField(name))
-		NewSessionProperties.Values[name] = MakeShareable(new FJsonValueString(value));
-	else
-		NewSessionProperties.SetStringField(name, value);
-	if (AllSessionProperties.HasField(name))
-		AllSessionProperties.Values[name] = MakeShareable(new FJsonValueString(value));
-	else
-		AllSessionProperties.SetStringField(name, value);
+	NewSessionProperties.SetStringField(name, value);
+	AllSessionProperties.SetStringField(name, value);
 }
 void FAnalyticsProviderCognitive3D::SetSessionProperty(FString name, bool value)
 {
-	if (NewSessionProperties.HasField(name))
-		NewSessionProperties.Values[name] = MakeShareable(new FJsonValueBoolean(value));
-	else
-		NewSessionProperties.SetBoolField(name, value);
-	if (AllSessionProperties.HasField(name))
-		AllSessionProperties.Values[name] = MakeShareable(new FJsonValueBoolean(value));
-	else
-		AllSessionProperties.SetBoolField(name, value);
+	NewSessionProperties.SetBoolField(name, value);
+	AllSessionProperties.SetBoolField(name, value);
 }
 
 void FAnalyticsProviderCognitive3D::SetParticipantProperty(FString name, int32 value)
 {
 	FString completeName = "c3d.participant." + name;
-	if (NewSessionProperties.HasField(completeName))
-		NewSessionProperties.Values[completeName] = MakeShareable(new FJsonValueNumber(value));
-	else
-		NewSessionProperties.SetNumberField(completeName, (int32)value);
-	if (AllSessionProperties.HasField(completeName))
-		AllSessionProperties.Values[completeName] = MakeShareable(new FJsonValueNumber(value));
-	else
-		AllSessionProperties.SetNumberField(completeName, (int32)value);
+	NewSessionProperties.SetNumberField(completeName, (int32)value);
+	AllSessionProperties.SetNumberField(completeName, (int32)value);
 }
 void FAnalyticsProviderCognitive3D::SetParticipantProperty(FString name, float value)
 {
 	FString completeName = "c3d.participant." + name;
-	if (NewSessionProperties.HasField(completeName))
-		NewSessionProperties.Values[completeName] = MakeShareable(new FJsonValueNumber(value));
-	else
-		NewSessionProperties.SetNumberField(completeName, (float)value);
-	if (AllSessionProperties.HasField(completeName))
-		AllSessionProperties.Values[completeName] = MakeShareable(new FJsonValueNumber(value));
-	else
-		AllSessionProperties.SetNumberField(completeName, (float)value);
+	NewSessionProperties.SetNumberField(completeName, (float)value);
+	AllSessionProperties.SetNumberField(completeName, (float)value);
 }
 void FAnalyticsProviderCognitive3D::SetParticipantProperty(FString name, FString value)
 {
 	FString completeName = "c3d.participant." + name;
-	if (NewSessionProperties.HasField(completeName))
-		NewSessionProperties.Values[completeName] = MakeShareable(new FJsonValueString(value));
-	else
-		NewSessionProperties.SetStringField(completeName, value);
-	if (AllSessionProperties.HasField(completeName))
-		AllSessionProperties.Values[completeName] = MakeShareable(new FJsonValueString(value));
-	else
-		AllSessionProperties.SetStringField(completeName, value);
+	NewSessionProperties.SetStringField(completeName, value);
+	AllSessionProperties.SetStringField(completeName, value);
 }
 void FAnalyticsProviderCognitive3D::SetParticipantProperty(FString name, bool value)
 {
 	FString completeName = "c3d.participant." + name;
-	if (NewSessionProperties.HasField(completeName))
-		NewSessionProperties.Values[completeName] = MakeShareable(new FJsonValueBoolean(value));
-	else
-		NewSessionProperties.SetBoolField(completeName, value);
-	if (AllSessionProperties.HasField(completeName))
-		AllSessionProperties.Values[completeName] = MakeShareable(new FJsonValueBoolean(value));
-	else
-		AllSessionProperties.SetBoolField(completeName, value);
+	NewSessionProperties.SetBoolField(completeName, value);
+	AllSessionProperties.SetBoolField(completeName, value);
 }
 
 FJsonObject FAnalyticsProviderCognitive3D::GetNewSessionProperties()

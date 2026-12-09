@@ -64,6 +64,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/BlueprintGeneratedClass.h"
+#include "Engine/Selection.h"
 
 #include "LandscapeStreamingProxy.h"
 
@@ -1703,13 +1704,29 @@ FReply FCognitiveEditorTools::UploadSelectedDynamicsManifest(FString LevelName, 
 				objectManifest += "{";
 				objectManifest += "\"id\":\"" + dynamics[q]->CustomId + "\",";
 				objectManifest += "\"mesh\":\"" + dynamics[q]->MeshName + "\",";
-				if (isBlueprint)
+				// Templates from a Blueprint's SimpleConstructionScript have no owning actor
+				if (!isBlueprint && dynamics[q]->GetOwner() == nullptr)
 				{
-					objectManifest += "\"name\":\"" + Owner->GetName() + "\",";
+					isBlueprint = true;
+				}
+
+				FString objectName;
+				if (Owner)
+				{
+					objectName = Owner->GetName();
+				}
+				else if (AActor* compOwner = dynamics[q]->GetOwner())
+				{
+					objectName = compOwner->GetName();
+				}
+				else if (UBlueprintGeneratedClass* bpgc = dynamics[q]->GetTypedOuter<UBlueprintGeneratedClass>())
+				{
+					UBlueprint* bp = UBlueprint::GetBlueprintFromClass(bpgc);
+					objectName = bp ? bp->GetName() : bpgc->GetName();
 				}
 				else
 				{
-					objectManifest += "\"name\":\"" + dynamics[q]->GetOwner()->GetName() + "\",";
+					objectName = dynamics[q]->GetName();
 				}
                 objectManifest += "\"isController\":\"" + isController + "\",";
 				objectManifest += "\"scaleCustom\":[" + FString::SanitizeFloat(scale.X) + "," + FString::SanitizeFloat(scale.Z) + "," + FString::SanitizeFloat(scale.Y) + "],";
@@ -1996,9 +2013,9 @@ void FCognitiveEditorTools::OnDynamicManifestResponse(FHttpRequestPtr Request, F
 			for (int32 i = 0; i < count; i++)
 			{
 				TSharedPtr<FJsonObject> jsonobject = JsonDynamics->AsArray()[i]->AsObject();
-				FString name = jsonobject->GetStringField("name");
-				FString meshname = jsonobject->GetStringField("meshName");
-				FString id = jsonobject->GetStringField("sdkId");
+				FString name = jsonobject->GetStringField(FString("name"));
+				FString meshname = jsonobject->GetStringField(FString("meshName"));
+				FString id = jsonobject->GetStringField(FString("sdkId"));
 
 				SceneExplorerDynamics.Add(MakeShareable(new FDynamicData(name, meshname, id)));
 			}

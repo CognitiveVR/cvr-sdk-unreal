@@ -449,6 +449,7 @@ void FDynamicObjectManager::OnPreSessionEnd()
 
 	for (TObjectIterator<UDynamicObject> Itr; Itr; ++Itr)
 	{
+		if (!IsValid(*Itr) || Itr->IsTemplate()) { continue; }
 		if (Itr->GetWorld() != world) { continue; }
 		Itr->MakeSnapshot(false);
 	}

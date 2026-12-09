@@ -30,6 +30,7 @@
 #include "Toolkits/IToolkitHost.h"
 #include "TimerManager.h"
 #include "Runtime/Launch/Resources/Version.h"
+#include "Engine/Selection.h"
 #if ENGINE_MAJOR_VERSION == 5
 #include "UObject/SavePackage.h"
 #endif

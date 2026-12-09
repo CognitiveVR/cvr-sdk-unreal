@@ -661,6 +661,10 @@ void UDynamicObject::ValidateObjectId()
 
 FDynamicObjectSnapshot UDynamicObject::MakeSnapshot(bool hasChangedScale)
 {
+	if (dynamicObjectManager == nullptr || !IsValid(GetOwner()))
+	{
+		return FDynamicObjectSnapshot();
+	}
 	//decide if the object needs a new entry in the manifest
 	bool needObjectId = false;
 	if (!ObjectID.IsValid() || ObjectID->Id.IsEmpty())
