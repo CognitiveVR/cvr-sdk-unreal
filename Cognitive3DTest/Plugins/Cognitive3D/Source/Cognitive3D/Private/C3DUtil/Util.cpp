@@ -86,7 +86,9 @@ void FUtil::SetSessionProperties()
 	cog->SetSessionProperty("c3d.device.eyetracking.enabled", true);
 	cog->SetSessionProperty("c3d.device.eyetracking.type", FString("Tobii"));
 	cog->SetSessionProperty("c3d.app.sdktype", FString("Pico"));
-	cog->SetSessionProperty("c3d.device.model", FPlatformMisc::GetCPUBrand()); //returns pretty device name
+#if PLATFORM_ANDROID
+	cog->SetSessionProperty("c3d.device.model", FPlatformMisc::GetCPUBrand()); //returns the device model on Android, the host CPU elsewhere
+#endif
 #elif defined INCLUDE_HPGLIA_PLUGIN
 	//TODO check that omnicept eye tracking is enabled
 	cog->SetSessionProperty("c3d.device.eyetracking.enabled", true);
@@ -94,11 +96,15 @@ void FUtil::SetSessionProperties()
 	cog->SetSessionProperty("c3d.app.sdktype", FString("HP Omnicept"));
 #elif defined INCLUDE_OCULUS_PLUGIN
 	cog->SetSessionProperty("c3d.app.sdktype", FString("Oculus HMD"));
+#if PLATFORM_ANDROID
 	cog->SetSessionProperty("c3d.device.model", FPlatformMisc::GetCPUBrand());
+#endif
 #elif defined INCLUDE_PICO_PLUGIN
 	cog->SetSessionProperty("c3d.device.eyetracking.enabled", true);
 	cog->SetSessionProperty("c3d.app.sdktype", FString("PICO"));
+#if PLATFORM_ANDROID
 	cog->SetSessionProperty("c3d.device.model", FPlatformMisc::GetCPUBrand());
+#endif
 #else
 	cog->SetSessionProperty("c3d.device.eyetracking.enabled", false);
 	cog->SetSessionProperty("c3d.device.eyetracking.type", FString("None"));
