@@ -126,8 +126,13 @@ void FUtil::SetSessionProperties()
 
 	if (GEngine && GEngine->XRSystem.IsValid())
 	{
-		cog->SetSessionProperty("c3d.device.xr_system_name", GEngine->XRSystem->GetSystemName().ToString());
-		cog->SetSessionProperty("c3d.device.xr_system_version", GEngine->XRSystem->GetVersionString());
+		const FName XRSystemName = GEngine->XRSystem->GetSystemName();
+		cog->SetSessionProperty("c3d.device.xr_system_name", XRSystemName.ToString());
+		//each XR plugin formats this string itself; SteamVR's includes the headset serial number
+		if (XRSystemName == FName(TEXT("OpenXR")))
+		{
+			cog->SetSessionProperty("c3d.device.xr_system_version", GEngine->XRSystem->GetVersionString());
+		}
 	}
 
 	FString GPUBrand = "Unknown";
