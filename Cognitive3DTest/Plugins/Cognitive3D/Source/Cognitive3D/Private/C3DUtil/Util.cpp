@@ -7,6 +7,7 @@
 #include "Cognitive3D/Public/Cognitive3DProvider.h"
 #include "Engine/Engine.h"
 #include "HeadMountedDisplayFunctionLibrary.h"
+#include "IXRTrackingSystem.h"
 #include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
@@ -121,29 +122,28 @@ void FUtil::SetSessionProperties()
 	FString engineVersion = FEngineVersion::Current().ToString().Replace(TEXT("+"), TEXT(" "));;
 	cog->SetSessionProperty("c3d.app.engine.version", engineVersion);
 
-	auto platformName = UGameplayStatics::GetPlatformName();
-	if (platformName.Compare("Windows", ESearchCase::IgnoreCase) == 0 || platformName.Compare("Mac", ESearchCase::IgnoreCase) == 0 || platformName.Compare("Linux", ESearchCase::IgnoreCase) == 0)
+	cog->SetSessionProperty("c3d.device.platform_name", UGameplayStatics::GetPlatformName());
+
+	if (GEngine && GEngine->XRSystem.IsValid())
 	{
-		cog->SetSessionProperty("c3d.device.type", FString("Desktop"));
+		const FName XRSystemName = GEngine->XRSystem->GetSystemName();
+		cog->SetSessionProperty("c3d.device.xr_system_name", XRSystemName.ToString());
+		//each XR plugin formats this string itself; SteamVR's includes the headset serial number
+		if (XRSystemName == FName(TEXT("OpenXR")))
+		{
+			cog->SetSessionProperty("c3d.device.xr_system_version", GEngine->XRSystem->GetVersionString());
+		}
 	}
-	else if (platformName.Compare("IOS", ESearchCase::IgnoreCase) == 0 || platformName.Compare("Android", ESearchCase::IgnoreCase) == 0)
-	{
-		cog->SetSessionProperty("c3d.device.type", FString("Mobile"));
-	}
-	else if (platformName.Compare("PS", ESearchCase::IgnoreCase) == 0 || platformName.Contains("xbox", ESearchCase::IgnoreCase) || platformName.Contains("Switch", ESearchCase::IgnoreCase))
-	{
-		cog->SetSessionProperty("c3d.device.type", FString("Console"));
-	}
-	else
-	{
-		cog->SetSessionProperty("c3d.device.type", FString("Unknown"));
-	}
+
 	FString GPUBrand = "Unknown";
 	FString CPUChipset = "Unknown";
 
 #if PLATFORM_ANDROID
 	GPUBrand = FAndroidMisc::GetPrimaryGPUBrand();
 	CPUChipset = FAndroidMisc::GetCPUChipset();
+	//replaces the XR plugin name set above
+	cog->SetSessionProperty("c3d.device.model", FAndroidMisc::GetDeviceModel());
+	cog->SetSessionProperty("c3d.device.manufacturer", FAndroidMisc::GetDeviceMake());
 	cog->SetSessionProperty("c3d.device.cpu", CPUChipset);
 	cog->SetSessionProperty("c3d.device.gpu", GPUBrand);
 	cog->SetSessionProperty("c3d.device.os", "Android OS " + FAndroidMisc::GetOSVersion());
